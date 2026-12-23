@@ -71,10 +71,9 @@ import {
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db = getFirestore(
-  app,
-  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId,
-);
+const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string })
+  .firestoreDatabaseId;
+const db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
 
 export const Route = createFileRoute("/")({
   component: AcambaroGoApp,
@@ -269,14 +268,14 @@ export function AcambaroGoApp() {
   const [reviewText, setReviewText] = useState("");
 
   // Moto taxi form state
-  const [motoOrigin, setMotoOrigin] = useState(ACAMBARO_ZONES[0].name);
-  const [motoDest, setMotoDest] = useState(ACAMBARO_ZONES[1].name);
+  const [motoOrigin, setMotoOrigin] = useState(ACAMBARO_ZONES[0]?.name ?? "");
+  const [motoDest, setMotoDest] = useState(ACAMBARO_ZONES[1]?.name ?? "");
 
   const calculateMotoFare = () => {
-    const origObj = ACAMBARO_ZONES.find((z) => z.name === motoOrigin) || ACAMBARO_ZONES[0];
-    const destObj = ACAMBARO_ZONES.find((z) => z.name === motoDest) || ACAMBARO_ZONES[1];
+    const origObj = ACAMBARO_ZONES.find((z) => z.name === motoOrigin) ?? ACAMBARO_ZONES[0];
+    const destObj = ACAMBARO_ZONES.find((z) => z.name === motoDest) ?? ACAMBARO_ZONES[1];
     const baseFee = 30;
-    const diff = Math.abs(origObj.distFactor - destObj.distFactor);
+    const diff = Math.abs((origObj?.distFactor ?? 1) - (destObj?.distFactor ?? 1.4));
     const calculated = Math.round(baseFee + diff * 25);
     return Math.max(35, calculated);
   };
@@ -414,7 +413,7 @@ export function AcambaroGoApp() {
   const activeOrder = orders.find((o) => o.status !== "Entregado");
 
   const addToCart = (product: Product, store: LocalStore) => {
-    if (cart.length > 0 && cart[0].localId !== store.id) {
+    if (cart[0] && cart[0].localId !== store.id) {
       if (!confirm(`¿Vaciar carrito para pedir en ${store.name}?`)) return;
       setCart([{ product, localId: store.id, localName: store.name, qty: 1 }]);
       return;
@@ -447,9 +446,10 @@ export function AcambaroGoApp() {
   const cartCount = cart.reduce((s, i) => s + i.qty, 0);
 
   const handlePlaceOrder = async () => {
-    if (cart.length === 0) return;
+    const firstItem = cart[0];
+    if (!firstItem) return;
     playChime();
-    const storeObj = stores.find((s) => s.name === cart[0].localName);
+    const storeObj = stores.find((s) => s.name === firstItem.localName);
     const commRate = storeObj?.commissionRate ?? 10;
     const total = cartTotal + 20;
     const commission = Math.round(((cartTotal * commRate) / 100) * 100) / 100;
@@ -458,14 +458,12 @@ export function AcambaroGoApp() {
 
     const approvedDrivers = drivers.filter((d) => d.status === "aprobado");
     const assignedDriverName =
-      approvedDrivers.length > 0
-        ? approvedDrivers[Math.floor(Math.random() * approvedDrivers.length)].name
-        : "Chuy Ramírez";
+      approvedDrivers[Math.floor(Math.random() * approvedDrivers.length)]?.name ?? "Chuy Ramírez";
 
     const newOrd: Omit<Order, "id"> = {
       userId: user?.uid || "anon",
       kind: "local",
-      localName: cart[0].localName,
+      localName: firstItem.localName,
       items: cart.map((i) => ({ name: i.product.name, price: i.product.price, qty: i.qty })),
       address,
       total,
@@ -495,8 +493,7 @@ export function AcambaroGoApp() {
     if (!mandadoText.trim()) return;
     playChime();
     const approvedDrivers = drivers.filter((d) => d.status === "aprobado");
-    const assignedDriverName =
-      approvedDrivers.length > 0 ? approvedDrivers[0].name : "Chuy Ramírez";
+    const assignedDriverName = approvedDrivers[0]?.name ?? "Chuy Ramírez";
 
     const newOrd: Omit<Order, "id"> = {
       userId: user?.uid || "anon",
@@ -528,9 +525,7 @@ export function AcambaroGoApp() {
     playChime();
     const approvedDrivers = drivers.filter((d) => d.status === "aprobado");
     const assignedDriverName =
-      approvedDrivers.length > 0
-        ? approvedDrivers[Math.floor(Math.random() * approvedDrivers.length)].name
-        : "Lupita Ortega";
+      approvedDrivers[Math.floor(Math.random() * approvedDrivers.length)]?.name ?? "Lupita Ortega";
 
     const newOrd: Omit<Order, "id"> = {
       userId: user?.uid || "anon",
