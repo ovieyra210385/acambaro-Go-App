@@ -1,26 +1,41 @@
-# Acambaro 2 Go
+# Acámbaro Go
 
-Créame una app de iPhone y Android para delivery en Acámbaro Gto. En la cual se pueda solicitar mandados por medio de usuarios previamente registrados, y gestionar pedidos de locales comerciales como comida, mandado, ETC
+Aplicación web de mandados, locales comerciales y entregas a domicilio en Acámbaro, Gto.
 
-This project was built with [Lovable](https://lovable.dev).
-
-**Live app**: https://acambaro-2-go.lovable.app
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/9e6acace-a94c-4501-8df1-2d6a1d6df2de).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+## Desarrollo local
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
+npm install
 npm run dev
 ```
+
+La app se inicia en `http://localhost:3000`.
+
+## Build de producción
+
+```sh
+npm run build
+```
+
+## Despliegue en Vercel
+
+1. Importa el repositorio en Vercel (framework: Vite / TanStack Start con Nitro).
+2. Configura las variables de entorno de Firebase listadas en `.env.example`:
+   - `VITE_FIREBASE_API_KEY`
+   - `VITE_FIREBASE_AUTH_DOMAIN`
+   - `VITE_FIREBASE_PROJECT_ID`
+   - `VITE_FIREBASE_STORAGE_BUCKET`
+   - `VITE_FIREBASE_MESSAGING_SENDER_ID`
+   - `VITE_FIREBASE_APP_ID`
+   - `VITE_FIREBASE_FIRESTORE_DATABASE_ID`
+3. Agrega tu dominio de Vercel en **Firebase Console → Authentication → Settings → Authorized domains** para permitir el inicio de sesión con Google.
+4. Ejecuta el despliegue (`npm run build` detecta `VERCEL` y usa el preset de Vercel de Nitro automáticamente).
+
+## Modelo de tarifas vigente
+
+- **Comisión a locales:** 0% siempre.
+- **Envío por zona:** Zona 1 `$25 MXN` · Zona 2 `$30 MXN` · Zona 3 `$35–$40 MXN`.
+- **Cuota de servicio:** `$5 MXN` por pedido.
+- **Pago a repartidores:** `$18` / `$22` / `$28–$32 MXN` por zona.
+- **Retiros a repartidores:** a cuenta CLABE con corte semanal.
+- **Métodos de pago activos:** Efectivo y transferencia SPEI (pago con tarjeta: próximamente).

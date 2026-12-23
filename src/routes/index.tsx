@@ -1,27 +1,21 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
-import { initializeApp } from "firebase/app";
 import {
-  getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   signOut,
   onAuthStateChanged,
   type User,
 } from "firebase/auth";
+import { collection, addDoc, query, orderBy, limit, onSnapshot } from "firebase/firestore";
 import {
-  getFirestore,
-  collection,
-  doc,
-  getDocs,
-  addDoc,
-  updateDoc,
-  deleteDoc,
-  query,
-  orderBy,
-  onSnapshot,
-} from "firebase/firestore";
-import firebaseConfig from "../../firebase-applet-config.json";
+  getFirebaseAuth,
+  getFirebaseDb,
+  hasFirebaseConfig,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from "@/lib/firebase";
 import {
   Store,
   ShoppingBag,
@@ -69,13 +63,21 @@ import {
   TrendingUp,
 } from "lucide-react";
 
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string })
-  .firestoreDatabaseId;
-const db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
-
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Acámbaro Go" },
+      {
+        name: "description",
+        content: "Mandados, locales comerciales y entregas a domicilio en Acámbaro, Gto.",
+      },
+      { property: "og:title", content: "Acámbaro Go" },
+      {
+        property: "og:description",
+        content: "Mandados, locales comerciales y entregas a domicilio en Acámbaro, Gto.",
+      },
+    ],
+  }),
   component: AcambaroGoApp,
 });
 
@@ -139,6 +141,37 @@ type Order = {
   createdAt: string;
 };
 
+const SERVICE_FEE_MXN = 5;
+
+const DELIVERY_ZONES = [
+  {
+    id: "zona1",
+    label: "Zona 1",
+    shipping: 25,
+    driverPay: 18,
+    shippingText: "$25",
+    driverPayText: "$18",
+  },
+  {
+    id: "zona2",
+    label: "Zona 2",
+    shipping: 30,
+    driverPay: 22,
+    shippingText: "$30",
+    driverPayText: "$22",
+  },
+  {
+    id: "zona3",
+    label: "Zona 3",
+    shipping: 35,
+    driverPay: 28,
+    shippingText: "$35–$40",
+    driverPayText: "$28–$32",
+  },
+] as const;
+
+type DeliveryZoneId = (typeof DELIVERY_ZONES)[number]["id"];
+
 const ACAMBARO_ZONES = [
   { name: "Centro Histórico (Plaza Principal)", distFactor: 1 },
   { name: "Central de Autobuses", distFactor: 1.4 },
@@ -157,7 +190,7 @@ const DEFAULT_LOCAL_STORES: LocalStore[] = [
     hours: "6 pm - 12 am",
     image:
       "https://images.unsplash.com/photo-1565299585323-38d6b0865b47?w=500&auto=format&fit=crop&q=60",
-    commissionRate: 10,
+    commissionRate: 0,
   },
   {
     id: "pan",
@@ -166,7 +199,7 @@ const DEFAULT_LOCAL_STORES: LocalStore[] = [
     hours: "7 am - 9 pm",
     image:
       "https://images.unsplash.com/photo-1509440159596-0249088772ff?w=500&auto=format&fit=crop&q=60",
-    commissionRate: 8,
+    commissionRate: 0,
   },
   {
     id: "abarrotes",
@@ -175,7 +208,7 @@ const DEFAULT_LOCAL_STORES: LocalStore[] = [
     hours: "8 am - 10 pm",
     image:
       "https://images.unsplash.com/photo-1578916171728-46686eac8d58?w=500&auto=format&fit=crop&q=60",
-    commissionRate: 10,
+    commissionRate: 0,
   },
   {
     id: "farmacia",
@@ -184,7 +217,7 @@ const DEFAULT_LOCAL_STORES: LocalStore[] = [
     hours: "Abierto 24 hrs",
     image:
       "https://images.unsplash.com/photo-1584308666744-24d5c474f2ae?w=500&auto=format&fit=crop&q=60",
-    commissionRate: 12,
+    commissionRate: 0,
   },
 ];
 
@@ -240,6 +273,14 @@ const INITIAL_DRIVERS: Driver[] = [
 
 export function AcambaroGoApp() {
   const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pendingCartSwitch, setPendingCartSwitch] = useState<{
+    product: Product;
+    store: LocalStore;
+  } | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [activeTab, setActiveTab] = useState<
     | "pedidos"
@@ -284,19 +325,16 @@ export function AcambaroGoApp() {
 
   // Checkout modal
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [selectedZone, setSelectedZone] = useState<DeliveryZoneId>("zona1");
   const [paymentMethod, setPaymentMethod] = useState<"efectivo" | "stripe" | "spei">("efectivo");
-  const [stripeCard, setStripeCard] = useState({
-    number: "4242 •••• •••• 4242",
-    expiry: "12/28",
-    cvc: "123",
-  });
+
+  const activeZone = DELIVERY_ZONES.find((z) => z.id === selectedZone) ?? DELIVERY_ZONES[0];
 
   // Store registration modal
   const [isRegisterStoreOpen, setIsRegisterStoreOpen] = useState(false);
   const [newStoreName, setNewStoreName] = useState("");
   const [newStoreKind, setNewStoreKind] = useState("Restaurante / Antojitos");
   const [newStoreHours, setNewStoreHours] = useState("9 am - 10 pm");
-  const [newStoreCommission, setNewStoreCommission] = useState("10");
 
   // Driver registration modal
   const [isRegisterDriverOpen, setIsRegisterDriverOpen] = useState(false);
@@ -341,9 +379,24 @@ export function AcambaroGoApp() {
   };
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-    });
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      setAuthReady(true);
+      return;
+    }
+    void testFirestoreConnection();
+    const unsub = onAuthStateChanged(
+      auth,
+      (u) => {
+        setUser(u);
+        setAuthReady(true);
+      },
+      (err) => {
+        console.error("Firebase auth error:", err);
+        setAuthError("No se pudo verificar la sesión. Intenta recargar.");
+        setAuthReady(true);
+      },
+    );
     return () => unsub();
   }, []);
 
@@ -355,9 +408,37 @@ export function AcambaroGoApp() {
     }
   }, [theme]);
 
-  // Firestore orders listener
+  // Firestore orders listener gated on authenticated user
   useEffect(() => {
-    const q = query(collection(db, "orders"), orderBy("createdAt", "desc"));
+    const demoOrders: Order[] = [
+      {
+        id: "ORD-991",
+        userId: "demo",
+        kind: "local",
+        localName: "Tacos El Güero",
+        address: "Av. Hidalgo #120, Centro, Acámbaro",
+        total: 105,
+        commission: 0,
+        storeEarnings: 75,
+        driverEarnings: 18,
+        status: "Entregado",
+        driver: "Chuy Ramírez",
+        paymentMethod: "efectivo",
+        rating: 5,
+        review: "Excelente servicio, muy rápido y seguro.",
+        createdAt: new Date().toISOString(),
+      },
+    ];
+
+    if (!authReady) return;
+    const db = getFirebaseDb();
+    if (!user?.uid || !db) {
+      setOrders(demoOrders);
+      return;
+    }
+
+    const ordersPath = "orders";
+    const q = query(collection(db, ordersPath), orderBy("createdAt", "desc"), limit(50));
     const unsub = onSnapshot(
       q,
       (snapshot) => {
@@ -365,57 +446,56 @@ export function AcambaroGoApp() {
         snapshot.forEach((docSnap) => {
           loaded.push({ id: docSnap.id, ...docSnap.data() } as Order);
         });
-        if (loaded.length > 0) {
-          setOrders(loaded);
-        } else {
-          setOrders([
-            {
-              id: "ORD-991",
-              userId: "demo",
-              kind: "moto",
-              origin: "Centro Histórico",
-              destination: "Central de Autobuses",
-              address: "De Centro a Central",
-              total: 45,
-              commission: 5,
-              storeEarnings: 0,
-              driverEarnings: 40,
-              status: "Entregado",
-              driver: "Chuy Ramírez",
-              paymentMethod: "efectivo",
-              rating: 5,
-              review: "Excelente servicio, muy rápido y seguro.",
-              createdAt: new Date().toISOString(),
-            },
-          ]);
-        }
+        setOrders(loaded.length > 0 ? loaded : demoOrders);
       },
       (err) => {
         console.warn("Firestore offline fallback:", err);
+        setOrders(demoOrders);
       },
     );
     return () => unsub();
-  }, []);
+  }, [authReady, user?.uid]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   const handleGoogleLogin = async () => {
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      setAuthError("Falta configuración de Firebase para iniciar sesión.");
+      return;
+    }
+    setAuthError(null);
+    setAuthLoading(true);
     try {
       const provider = new GoogleAuthProvider();
       await signInWithPopup(auth, provider);
+      setNotice("Sesión iniciada correctamente. ¡Bienvenido a Acámbaro Go!");
     } catch (e) {
       console.error("Login error:", e);
+      setAuthError(
+        "No se pudo iniciar sesión con Google. Verifica que las ventanas emergentes estén permitidas y que el dominio esté autorizado en Firebase.",
+      );
+    } finally {
+      setAuthLoading(false);
     }
   };
 
   const handleLogout = async () => {
+    const auth = getFirebaseAuth();
+    if (!auth) return;
     await signOut(auth);
+    setNotice("Has cerrado sesión.");
   };
 
   const activeOrder = orders.find((o) => o.status !== "Entregado");
 
   const addToCart = (product: Product, store: LocalStore) => {
     if (cart[0] && cart[0].localId !== store.id) {
-      if (!confirm(`¿Vaciar carrito para pedir en ${store.name}?`)) return;
-      setCart([{ product, localId: store.id, localName: store.name, qty: 1 }]);
+      setPendingCartSwitch({ product, store });
       return;
     }
     setCart((prev) => {
@@ -448,13 +528,16 @@ export function AcambaroGoApp() {
   const handlePlaceOrder = async () => {
     const firstItem = cart[0];
     if (!firstItem) return;
+    if (paymentMethod === "stripe") {
+      setNotice("Pago con tarjeta próximamente. Elige efectivo o transferencia SPEI.");
+      return;
+    }
     playChime();
-    const storeObj = stores.find((s) => s.name === firstItem.localName);
-    const commRate = storeObj?.commissionRate ?? 10;
-    const total = cartTotal + 20;
-    const commission = Math.round(((cartTotal * commRate) / 100) * 100) / 100;
-    const storeEarnings = Math.round((cartTotal - commission) * 100) / 100;
-    const driverEarnings = 35;
+    const shippingFee = activeZone.shipping;
+    const total = cartTotal + shippingFee + SERVICE_FEE_MXN;
+    const commission = 0;
+    const storeEarnings = cartTotal;
+    const driverEarnings = activeZone.driverPay;
 
     const approvedDrivers = drivers.filter((d) => d.status === "aprobado");
     const assignedDriverName =
@@ -465,7 +548,7 @@ export function AcambaroGoApp() {
       kind: "local",
       localName: firstItem.localName,
       items: cart.map((i) => ({ name: i.product.name, price: i.product.price, qty: i.qty })),
-      address,
+      address: `${address} (${activeZone.label})`,
       total,
       commission,
       storeEarnings,
@@ -476,16 +559,26 @@ export function AcambaroGoApp() {
       createdAt: new Date().toISOString(),
     };
 
-    try {
-      await addDoc(collection(db, "orders"), newOrd);
-    } catch {
-      setOrders([{ id: Math.random().toString(), ...newOrd }, ...orders]);
+    const db = getFirebaseDb();
+    if (user?.uid && db) {
+      try {
+        await addDoc(collection(db, "orders"), newOrd);
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, "orders");
+        } catch {
+          setOrders([{ id: `LOC-${Date.now()}`, ...newOrd }, ...orders]);
+        }
+      }
+    } else {
+      setOrders([{ id: `LOC-${Date.now()}`, ...newOrd }, ...orders]);
     }
 
     setUserPoints((prev) => prev + Math.round(cartTotal * 0.1));
     setCart([]);
     setIsCheckoutOpen(false);
     setActiveTab("mis-pedidos");
+    setNotice("Pedido enviado correctamente.");
   };
 
   const handleMandadoSubmit = async (e: React.FormEvent) => {
@@ -500,23 +593,33 @@ export function AcambaroGoApp() {
       kind: "mandado",
       detail: mandadoText,
       address,
-      total: 50,
-      commission: 10,
-      storeEarnings: 40,
-      driverEarnings: 40,
+      total: activeZone.shipping + SERVICE_FEE_MXN,
+      commission: 0,
+      storeEarnings: 0,
+      driverEarnings: activeZone.driverPay,
       status: "Pendiente",
       driver: assignedDriverName,
       paymentMethod: "efectivo",
       createdAt: new Date().toISOString(),
     };
 
-    try {
-      await addDoc(collection(db, "orders"), newOrd);
-    } catch {
-      setOrders([{ id: Math.random().toString(), ...newOrd }, ...orders]);
+    const db = getFirebaseDb();
+    if (user?.uid && db) {
+      try {
+        await addDoc(collection(db, "orders"), newOrd);
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, "orders");
+        } catch {
+          setOrders([{ id: `MAN-${Date.now()}`, ...newOrd }, ...orders]);
+        }
+      }
+    } else {
+      setOrders([{ id: `MAN-${Date.now()}`, ...newOrd }, ...orders]);
     }
     setMandadoText("");
     setActiveTab("mis-pedidos");
+    setNotice("Mandado enviado. Revisa el seguimiento en tus pedidos.");
   };
 
   const handleMotoRideSubmit = async (e: React.FormEvent) => {
@@ -543,10 +646,19 @@ export function AcambaroGoApp() {
       createdAt: new Date().toISOString(),
     };
 
-    try {
-      await addDoc(collection(db, "orders"), newOrd);
-    } catch {
-      setOrders([{ id: Math.random().toString(), ...newOrd }, ...orders]);
+    const db = getFirebaseDb();
+    if (user?.uid && db) {
+      try {
+        await addDoc(collection(db, "orders"), newOrd);
+      } catch (err) {
+        try {
+          handleFirestoreError(err, OperationType.CREATE, "orders");
+        } catch {
+          setOrders([{ id: `MOT-${Date.now()}`, ...newOrd }, ...orders]);
+        }
+      }
+    } else {
+      setOrders([{ id: `MOT-${Date.now()}`, ...newOrd }, ...orders]);
     }
 
     setActiveTab("mapa");
@@ -556,8 +668,8 @@ export function AcambaroGoApp() {
     const updated = orders.map((o) => (o.id === orderId ? { ...o, rating: stars, review } : o));
     setOrders(updated);
     setRatingModalOrder(null);
-    alert(
-      "¡Gracias por calificar tu viaje! Tu opinión ayuda a mantener la seguridad en Acámbaro 2 Go.",
+    setNotice(
+      "¡Gracias por calificar tu viaje! Tu opinión ayuda a mantener la seguridad en Acámbaro Go.",
     );
   };
 
@@ -580,13 +692,14 @@ export function AcambaroGoApp() {
       image:
         "https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=500&auto=format&fit=crop&q=60",
       ownerEmail: user?.email || "socio@acambarogo.com",
-      commissionRate: parseFloat(newStoreCommission) || 10,
+      commissionRate: 0,
     };
     setStores([...stores, newStore]);
     setDashboardStoreId(newStore.id);
     setIsRegisterStoreOpen(false);
     setNewStoreName("");
     setActiveTab("dashboard");
+    setNotice("Negocio registrado con 0% de comisión para locales.");
   };
 
   const handleRegisterDriver = (e: React.FormEvent) => {
@@ -610,7 +723,7 @@ export function AcambaroGoApp() {
     setNewDriverPhone("");
     setNewDriverPlate("");
     setNewDriverIne("");
-    alert("¡Registro enviado! Tu perfil de chofer está en validación de seguridad.");
+    setNotice("¡Registro enviado! Tu perfil de chofer está en validación de seguridad.");
   };
 
   const updateDriverStatus = (id: string, status: Driver["status"]) => {
@@ -741,6 +854,99 @@ export function AcambaroGoApp() {
 
         {/* Scrollable Content */}
         <div className="flex-1 px-5 pt-6 space-y-6 overflow-y-auto">
+          {notice && (
+            <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                className="opacity-70 hover:opacity-100 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {authError && (
+            <div className="bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2">
+              <span>{authError}</span>
+              <button
+                type="button"
+                onClick={() => setAuthError(null)}
+                className="opacity-70 hover:opacity-100 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {pendingCartSwitch && (
+            <div className="bg-amber-400/15 border border-amber-400/50 px-4 py-3 rounded-2xl text-xs space-y-2">
+              <p className="font-semibold">
+                ¿Vaciar tu carrito actual para pedir en {pendingCartSwitch.store.name}?
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCart([
+                      {
+                        product: pendingCartSwitch.product,
+                        localId: pendingCartSwitch.store.id,
+                        localName: pendingCartSwitch.store.name,
+                        qty: 1,
+                      },
+                    ]);
+                    setPendingCartSwitch(null);
+                  }}
+                  className="bg-amber-400 text-black font-bold px-3 py-1.5 rounded-lg"
+                >
+                  Sí, cambiar local
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingCartSwitch(null)}
+                  className="bg-neutral-800 text-white font-semibold px-3 py-1.5 rounded-lg"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Prominent sign-in card when signed out */}
+          {authReady && !user && (
+            <div
+              className={`${theme === "dark" ? "bg-neutral-900 border-neutral-800" : "bg-slate-50 border-slate-200"} border rounded-2xl p-4 space-y-3 shadow-sm`}
+            >
+              <div className="space-y-1">
+                <h2 className="text-sm font-extrabold">Inicia sesión en Acámbaro Go</h2>
+                <p className="text-xs opacity-75">
+                  Entra con tu cuenta de Google para sincronizar tus pedidos, direcciones y mandados
+                  en Acámbaro, Gto.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={authLoading || !hasFirebaseConfig}
+                onClick={handleGoogleLogin}
+                className="w-full bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-black font-extrabold py-2.5 rounded-xl text-xs transition-colors flex items-center justify-center gap-2 shadow-sm"
+              >
+                <LogIn className="w-4 h-4" />
+                {authLoading ? "Abriendo inicio de sesión..." : "Iniciar sesión con Google"}
+              </button>
+            </div>
+          )}
+
+          {user && activeTab === "pedidos" && (
+            <div className="text-xs opacity-75 px-1 flex items-center justify-between">
+              <span className="truncate">
+                Sesión activa: <strong>{user.displayName || user.email}</strong>
+              </span>
+              <span className="text-emerald-500 font-bold whitespace-nowrap ml-2">Conectado</span>
+            </div>
+          )}
+
           {/* Tab 1: Pedir (Home view) */}
           {activeTab === "pedidos" && (
             <>
@@ -794,9 +1000,8 @@ export function AcambaroGoApp() {
                     >
                       ← Volver a todos los locales
                     </button>
-                    <span className="text-[11px] bg-amber-400/10 text-amber-500 font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <Percent className="w-3 h-3" /> Comisión socio: {selectedLocal.commissionRate}
-                      %
+                    <span className="text-[11px] bg-emerald-500/15 text-emerald-500 font-bold px-2.5 py-0.5 rounded-full">
+                      0% comisión local
                     </span>
                   </div>
 
@@ -883,9 +1088,6 @@ export function AcambaroGoApp() {
                               alt={store.name}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                             />
-                            <span className="absolute top-2 right-2 bg-black/60 backdrop-blur-sm text-amber-400 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                              {store.commissionRate}% com.
-                            </span>
                           </div>
                           <p className="font-bold text-[14px] truncate">{store.name}</p>
                           <p className="text-[12px] opacity-70 truncate">{store.kind}</p>
@@ -1057,12 +1259,25 @@ export function AcambaroGoApp() {
                     <div className="w-8 h-8 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center font-bold flex-shrink-0">
                       👑
                     </div>
-                    <div>
-                      <h4 className="font-bold text-sm text-white">Membresía Acámbaro Go Plus</h4>
-                      <p className="opacity-75 mt-0.5">
-                        Envíos ilimitados bonificados, prioridad en horas pico y descuentos
-                        exclusivos en tus taquerías y fondas favoritas.
-                      </p>
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-bold text-sm text-white">Membresía Acámbaro Go Plus</h4>
+                        <span className="text-[10px] bg-amber-400/20 text-amber-300 font-bold px-2 py-0.5 rounded-full">
+                          $99 MXN/mes o $990/año
+                        </span>
+                      </div>
+                      <p className="opacity-75 text-[11px]">Próximamente. Beneficios oficiales:</p>
+                      <ul className="opacity-85 space-y-1 list-disc pl-4 text-[11px]">
+                        <li>
+                          4 envíos gratis al mes en Zona 1 y 2 (Zona 3 paga diferencia, compra
+                          mínima $120, no acumulables)
+                        </li>
+                        <li>Cuota de servicio $0</li>
+                        <li>Prioridad en horas pico</li>
+                        <li>Cupones exclusivos Rasca y Gana</li>
+                        <li>Soporte prioritario por WhatsApp</li>
+                        <li>Cancelación en cualquier momento</li>
+                      </ul>
                     </div>
                   </div>
                 </div>
@@ -1074,8 +1289,8 @@ export function AcambaroGoApp() {
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      alert(
-                        "¡Gracias! Te avisaremos por WhatsApp en cuanto lancemos oficialmente Moto-Taxi y Plus.",
+                      setNotice(
+                        "¡Gracias! Te avisaremos por WhatsApp en cuanto lancemos oficialmente Moto-Taxi y Acámbaro Go Plus.",
                       );
                     }}
                     className="flex gap-2"
@@ -1181,9 +1396,9 @@ export function AcambaroGoApp() {
                   <span className="text-[10px] bg-amber-500 text-black font-black px-2 py-0.5 rounded-full uppercase">
                     Estrategia de Ingresos
                   </span>
-                  <h4 className="font-bold text-sm">¿Cómo genera ganancias Acámbaro 2 Go?</h4>
+                  <h4 className="font-bold text-sm">¿Cómo genera ganancias Acámbaro Go?</h4>
                   <p className="text-xs opacity-75">
-                    Configura comisiones y proyecta ingresos mensuales.
+                    0% de comisión a locales. Revisa tarifas por zona y proyección mensual.
                   </p>
                 </div>
                 <button
@@ -1327,18 +1542,21 @@ export function AcambaroGoApp() {
                     <Zap className="w-4 h-4" /> ¡Esquema de Comisiones Atractivo!
                   </p>
                   <p className="opacity-90">
-                    Ganas hasta <strong>$40 por viaje en moto o entrega + 100% de propinas</strong>.
-                    Retiros instantáneos a tu cuenta bancaria.
+                    Pago a repartidores por zona:{" "}
+                    <strong>$18 / $22 / $28–$32 + 100% de propinas</strong>. Retiros a cuenta CLABE
+                    con corte semanal.
                   </p>
                 </div>
 
                 <button
                   onClick={() =>
-                    alert("Solicitud de retiro enviada a tu cuenta CLABE registrada. ¡Listo!")
+                    setNotice(
+                      "Solicitud registrada. Los retiros se procesan a tu cuenta CLABE con corte semanal.",
+                    )
                   }
                   className="w-full bg-emerald-600 text-white font-extrabold py-3 rounded-2xl hover:bg-emerald-700 transition-colors shadow-lg text-sm"
                 >
-                  Retirar Saldo Disponible
+                  Solicitar retiro (corte semanal)
                 </button>
               </div>
 
@@ -1647,9 +1865,9 @@ export function AcambaroGoApp() {
                       Chofer: <strong className="text-white">{o.driver}</strong> (Verificado ✓)
                     </p>
                     <div className="flex justify-between text-xs pt-2 border-t border-neutral-800">
-                      <span>Comisión app: ${o.commission}</span>
+                      <span>Comisión local: 0% · Servicio: ${SERVICE_FEE_MXN}</span>
                       <span className="font-bold text-emerald-400">
-                        Ganancia chofer/socio: ${o.driverEarnings || o.storeEarnings}
+                        Pago repartidor: ${o.driverEarnings}
                       </span>
                     </div>
                   </div>
@@ -1789,18 +2007,11 @@ export function AcambaroGoApp() {
                     className="w-full p-2.5 rounded-xl bg-neutral-800 text-white border border-neutral-700 outline-none"
                   />
                 </div>
-                <div>
-                  <label className="block font-semibold mb-1 opacity-85">
-                    Comisión por pedido (%) *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={newStoreCommission}
-                    onChange={(e) => setNewStoreCommission(e.target.value)}
-                    placeholder="10"
-                    className="w-full p-2.5 rounded-xl bg-neutral-800 text-white border border-neutral-700 outline-none"
-                  />
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                  <p className="font-bold">Comisión para locales: 0%</p>
+                  <p className="opacity-80 mt-0.5">
+                    En Acámbaro Go los locales siempre reciben el 100% de sus ventas.
+                  </p>
                 </div>
 
                 <button
@@ -1931,7 +2142,7 @@ export function AcambaroGoApp() {
                 {/* Commission Breakdown Section */}
                 <div className="p-4 rounded-2xl bg-neutral-800/60 border border-neutral-700 space-y-2">
                   <h4 className="font-bold text-sm text-emerald-400">
-                    📊 Esquema de Reparto Acámbaro 2 Go
+                    📊 Esquema de Reparto Acámbaro Go
                   </h4>
                   <div className="grid grid-cols-2 gap-3 pt-2">
                     <div className="p-3 rounded-xl bg-neutral-900 border border-neutral-800">
@@ -2064,11 +2275,12 @@ export function AcambaroGoApp() {
                     <div className="p-3 rounded-xl bg-neutral-900 border border-neutral-800 space-y-1">
                       <div className="flex justify-between font-bold text-white">
                         <span>2. Envío por Zona + Cuota Fija de Servicio</span>
-                        <span className="text-emerald-400">$25-$35 Envío / $5-$8 Servicio</span>
+                        <span className="text-emerald-400">Zona 1 $25 · Z2 $30 · Z3 $35–$40</span>
                       </div>
                       <p className="opacity-70">
-                        El usuario paga el costo de envío (que cubre al repartidor + $5-$8 de margen
-                        de plataforma) y una pequeña cuota fija de servicio por pedido.
+                        Cuota de servicio fija: <strong>$5 MXN</strong>. Pago a repartidores:{" "}
+                        <strong>$18 / $22 / $28–$32 MXN</strong> por zona (el local paga 0% de
+                        comisión).
                       </p>
                     </div>
 
@@ -2126,9 +2338,9 @@ export function AcambaroGoApp() {
                   {(() => {
                     const ordersCount = parseInt(simulatedMonthlyOrders) || 0;
                     const motoCount = parseInt(simulatedMonthlyMoto) || 0;
-                    // Avg order $180 * 12% commission = ~$21.6 per order
-                    const ordersRevenue = ordersCount * 21.6;
-                    // Avg moto fare $50 * 15% commission = ~$7.5 per trip
+                    // 0% store commission: platform earns $5 service fee + ~$7 delivery margin (~$12/order)
+                    const ordersRevenue = ordersCount * 12;
+                    // Moto-taxi coming soon; illustrative flat margin $7.5 per trip
                     const motoRevenue = motoCount * 7.5;
                     const adsRevenue = 5 * 500; // 5 sponsored stores
                     const totalMonthly = Math.round(ordersRevenue + motoRevenue + adsRevenue);
@@ -2179,6 +2391,27 @@ export function AcambaroGoApp() {
                 </button>
               </div>
 
+              <div className="space-y-2">
+                <p className="text-xs font-semibold opacity-80">Selecciona tu zona de entrega</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {DELIVERY_ZONES.map((zone) => (
+                    <button
+                      key={zone.id}
+                      type="button"
+                      onClick={() => setSelectedZone(zone.id)}
+                      className={`p-2 rounded-xl border text-[11px] font-bold transition-all ${
+                        selectedZone === zone.id
+                          ? "border-amber-400 bg-amber-400/15 text-amber-400"
+                          : "border-neutral-700 opacity-70"
+                      }`}
+                    >
+                      <div>{zone.label}</div>
+                      <div className="text-[10px] font-normal">{zone.shippingText} MXN</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -2189,50 +2422,26 @@ export function AcambaroGoApp() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPaymentMethod("stripe")}
-                  className={`p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all ${paymentMethod === "stripe" ? "border-amber-400 bg-amber-400/10 text-amber-400" : "border-neutral-700 opacity-60"}`}
-                >
-                  <CreditCard className="w-5 h-5" /> Stripe Card
-                </button>
-                <button
-                  type="button"
                   onClick={() => setPaymentMethod("spei")}
                   className={`p-3 rounded-xl border text-xs font-bold flex flex-col items-center gap-1.5 transition-all ${paymentMethod === "spei" ? "border-amber-400 bg-amber-400/10 text-amber-400" : "border-neutral-700 opacity-60"}`}
                 >
                   <Building2 className="w-5 h-5" /> SPEI
                 </button>
+                <button
+                  type="button"
+                  disabled
+                  className="p-3 rounded-xl border border-neutral-700 text-xs font-bold flex flex-col items-center gap-1 opacity-50 cursor-not-allowed"
+                >
+                  <CreditCard className="w-5 h-5" />
+                  <span>Tarjeta</span>
+                  <span className="text-[9px] font-semibold text-amber-400">Próximamente</span>
+                </button>
               </div>
 
-              {paymentMethod === "stripe" && (
-                <div className="bg-neutral-800 p-4 rounded-2xl space-y-3 text-xs">
-                  <div className="flex items-center gap-2 text-amber-400 font-bold mb-1">
-                    <ShieldCheck className="w-4 h-4" /> Pago seguro con Tarjeta (Stripe)
-                  </div>
-                  <input
-                    type="text"
-                    value={stripeCard.number}
-                    onChange={(e) => setStripeCard({ ...stripeCard, number: e.target.value })}
-                    className="w-full p-2.5 rounded-xl bg-neutral-900 border border-neutral-700 outline-none text-white font-mono"
-                    placeholder="Número de tarjeta"
-                  />
-                  <div className="grid grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={stripeCard.expiry}
-                      onChange={(e) => setStripeCard({ ...stripeCard, expiry: e.target.value })}
-                      className="p-2.5 rounded-xl bg-neutral-900 border border-neutral-700 outline-none text-white font-mono"
-                      placeholder="MM/AA"
-                    />
-                    <input
-                      type="text"
-                      value={stripeCard.cvc}
-                      onChange={(e) => setStripeCard({ ...stripeCard, cvc: e.target.value })}
-                      className="p-2.5 rounded-xl bg-neutral-900 border border-neutral-700 outline-none text-white font-mono"
-                      placeholder="CVC"
-                    />
-                  </div>
-                </div>
-              )}
+              <p className="text-[11px] opacity-70">
+                Pago con tarjeta próximamente. Por ahora puedes pagar en efectivo o transferencia
+                SPEI.
+              </p>
 
               {paymentMethod === "spei" && (
                 <div className="bg-neutral-800 p-4 rounded-2xl space-y-2 text-xs text-neutral-300">
@@ -2247,7 +2456,7 @@ export function AcambaroGoApp() {
                     <strong className="text-white font-mono">012180001234567890</strong>
                   </p>
                   <p>
-                    Beneficiario: <strong className="text-white">Acámbaro 2 Go S.A. de C.V.</strong>
+                    Beneficiario: <strong className="text-white">Acámbaro Go</strong>
                   </p>
                 </div>
               )}
@@ -2258,12 +2467,18 @@ export function AcambaroGoApp() {
                   <span>${cartTotal} MXN</span>
                 </div>
                 <div className="flex justify-between opacity-70">
-                  <span>Envío</span>
-                  <span>$20 MXN</span>
+                  <span>Envío ({activeZone.label})</span>
+                  <span>{activeZone.shippingText} MXN</span>
+                </div>
+                <div className="flex justify-between opacity-70">
+                  <span>Cuota de servicio</span>
+                  <span>${SERVICE_FEE_MXN} MXN</span>
                 </div>
                 <div className="flex justify-between font-bold text-sm pt-2 border-t border-neutral-800">
-                  <span>Total</span>
-                  <span className="text-amber-400">${cartTotal + 20} MXN</span>
+                  <span>Total estimado</span>
+                  <span className="text-amber-400">
+                    ${cartTotal + activeZone.shipping + SERVICE_FEE_MXN} MXN
+                  </span>
                 </div>
               </div>
 
@@ -2271,7 +2486,7 @@ export function AcambaroGoApp() {
                 onClick={handlePlaceOrder}
                 className="w-full bg-amber-400 text-black font-extrabold py-3 rounded-2xl hover:bg-amber-300 transition-colors shadow-lg text-sm"
               >
-                Pagar ${cartTotal + 20} MXN y Confirmar
+                Confirmar pedido (${cartTotal + activeZone.shipping + SERVICE_FEE_MXN} MXN)
               </button>
             </div>
           </div>
